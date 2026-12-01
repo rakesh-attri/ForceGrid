@@ -230,6 +230,24 @@ export interface TriageVerdict {
   durationMs: number;
 }
 
+export interface ElementSnapshotNode {
+  label: string;
+  role: string;
+  lwcTag: string;
+  domSnippet: string;
+  ariaSnippet: string;
+  boundingBox: string;
+  matchCount: number;
+  status: 'ambiguous' | 'detached' | 'missing' | 'unique_match';
+}
+
+export interface LocatorFixLogicStep {
+  step: number;
+  signal: 'aria_tree' | 'visual_geometry' | 'rag_memory' | 'locator_cache' | 'pom_scope';
+  reasoning: string;
+  outcome: string;
+}
+
 export interface HealingAttempt {
   attemptNumber: number;
   status: 'healed' | 'product_defect' | 'failed' | 'passed';
@@ -243,6 +261,9 @@ export interface HealingAttempt {
   targetFile: string;
   mcpSnapshotEvidence: string;
   visualLayoutContext?: string;
+  beforeElementSnapshot?: ElementSnapshotNode;
+  afterElementSnapshot?: ElementSnapshotNode;
+  locatorFixLogic?: LocatorFixLogicStep[];
   ragMemoryUsed: string[];
   durationMs: number;
 }

@@ -7,7 +7,9 @@ import {
   CheckCircle2,
   Code2,
   Cpu,
+  Crosshair,
   FileSearch,
+  GitCompare,
   Layers,
   Loader2,
   PauseCircle,
@@ -22,8 +24,11 @@ import {
 import {
   AgentRole,
   AgentRun,
+  ElementSnapshotNode,
   FailureDrillMode,
+  HealingAttempt,
   JiraStory,
+  LocatorFixLogicStep,
   SalesforcePersona,
   SfEnvProfile,
   TargetLanguage,
@@ -87,7 +92,78 @@ const AGENT_NODES: Array<{
   { id: 'learner', name: 'Learner', role: 'Next-Release Rules', icon: Brain },
 ];
 
-type OutputTab = 'plan' | 'triage_healer' | 'reviewer' | 'learner_spans' | 'rag';
+type OutputTab = 'plan' | 'triage' | 'dom_healer' | 'reviewer' | 'learner_spans' | 'rag';
+
+const SIGNAL_LABELS: Record<LocatorFixLogicStep['signal'], { label: string; color: string }> = {
+  aria_tree: { label: 'ARIA Tree', color: 'text-[#38BDF8]' },
+  visual_geometry: { label: 'Visual Geometry', color: 'text-[#A78BFA]' },
+  rag_memory: { label: 'RAG Memory', color: 'text-[#F59E0B]' },
+  locator_cache: { label: 'Locator Cache', color: 'text-[#22C55E]' },
+  pom_scope: { label: 'POM Scope Lock', color: 'text-[#E2E8F0]' },
+};
+
+function deriveFallbackSnapshots(attempt: HealingAttempt): {
+  before: ElementSnapshotNode;
+  after: ElementSnapshotNode;
+  logic: LocatorFixLogicStep[];
+} {
+  const isDefect = attempt.status === 'product_defect';
+  const before: ElementSnapshotNode = attempt.beforeElementSnapshot ?? {
+    label: attempt.failingTestTitle,
+    role: attempt.classification === 'async_timing' ? 'option' : 'button',
+    lwcTag: attempt.classification === 'async_timing' ? 'lightning-combobox-portal' : 'lightning-button',
+    domSnippet: attempt.brokenSnippet,
+    ariaSnippet: attempt.mcpSnapshotEvidence || attempt.errorTrace.split('\n').slice(0, 3).join('\n'),
+    boundingBox: attempt.visualLayoutContext || 'Captured via Playwright ariaSnapshot({ boxes: true })',
+    matchCount: isDefect ? 0 : attempt.classification === 'async_timing' ? 0 : 2,
+    status: isDefect ? 'missing' : attempt.classification === 'async_timing' ? 'detached' : 'ambiguous',
+  };
+
+  const after: ElementSnapshotNode = attempt.afterElementSnapshot ?? {
+    label: isDefect ? 'Spec Assertion Protected' : `${attempt.targetFile} (Resolved Target)`,
+    role: before.role,
+    lwcTag: isDefect ? 'No POM mutation applied' : before.lwcTag,
+    domSnippet: attempt.healedSnippet,
+    ariaSnippet: isDefect
+      ? 'Healer bypassed under Do-Not-Mask-Bugs policy — assertion remains failing.'
+      : `Unique semantic match locked inside ${attempt.targetFile}`,
+    boundingBox: attempt.visualLayoutContext || 'Unique bounding box verified',
+    matchCount: isDefect ? 0 : 1,
+    status: isDefect ? 'missing' : 'unique_match',
+  };
+
+  const logic: LocatorFixLogicStep[] =
+    attempt.locatorFixLogic && attempt.locatorFixLogic.length > 0
+      ? attempt.locatorFixLogic
+      : [
+          {
+            step: 1,
+            signal: 'aria_tree',
+            reasoning: attempt.rootCauseAnalysis,
+            outcome: attempt.mcpSnapshotEvidence || 'Identified DOM/ARIA root cause.',
+          },
+          {
+            step: 2,
+            signal: 'visual_geometry',
+            reasoning:
+              attempt.visualLayoutContext ||
+              'Cross-checked element container hierarchy and bounding-box placement.',
+            outcome: isDefect
+              ? 'Confirmed application state mismatch rather than locator drift.'
+              : 'Isolated unique landmark/dialog container or document-root portal.',
+          },
+          {
+            step: 3,
+            signal: 'pom_scope',
+            reasoning: isDefect
+              ? 'Triage blocked healing to avoid masking a genuine Salesforce defect.'
+              : `Scoped replacement locator strictly inside ${attempt.targetFile} while leaving spec assertions untouched.`,
+            outcome: isDefect ? 'Assertion preserved & Jira bug drafted.' : attempt.healedSnippet,
+          },
+        ];
+
+  return { before, after, logic };
+}
 
 export function OrchestratorView({
   stories,
@@ -662,7 +738,8 @@ export function OrchestratorView({
               {(
                 [
                   { id: 'plan', label: isPausedForReview ? 'Edit Plan (Paused)' : 'Test Plan' },
-                  { id: 'triage_healer', label: 'Triage & POM Healer' },
+                  { id: 'triage', label: 'Triage' },
+                  { id: 'dom_healer', label: 'DOM/Visual Healer' },
                   { id: 'reviewer', label: 'Reviewer Gate' },
                   { id: 'learner_spans', label: 'Learner & Spans' },
                   { id: 'rag', label: 'Hybrid RAG' },
@@ -923,108 +1000,365 @@ export function OrchestratorView({
               </div>
             )}
 
-            {/* Tab 2: Dedicated Triage Verdict + POM-Scoped DOM/Visual Healer */}
-            {outputTab === 'triage_healer' && (
+            {/* Tab 2: Dedicated Triage / Failure Classifier Tab */}
+            {outputTab === 'triage' && (
               <div className="space-y-4">
-                {currentRun?.triageVerdict && (
-                  <div
-                    className={`border rounded-md p-4 space-y-2 ${
-                      currentRun.triageVerdict.classification === 'PRODUCT_DEFECT'
-                        ? 'bg-[#1A1014] border-[#EF4444]/40'
-                        : 'bg-[#151E32] border-[#1E293B]'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-[#F8FAFC] flex items-center gap-1.5">
-                        {currentRun.triageVerdict.classification === 'PRODUCT_DEFECT' ? (
-                          <AlertOctagon className="w-4 h-4 text-[#EF4444]" />
-                        ) : (
-                          <Scale className="w-4 h-4 text-[#38BDF8]" />
-                        )}
-                        <span>
-                          Triage Classifier Verdict:{' '}
-                          <span
-                            className={`font-mono ${
-                              currentRun.triageVerdict.classification === 'PRODUCT_DEFECT'
-                                ? 'text-[#EF4444]'
-                                : currentRun.triageVerdict.classification === 'CLEAN_PASS'
-                                  ? 'text-[#22C55E]'
-                                  : 'text-[#38BDF8]'
-                            }`}
-                          >
-                            {currentRun.triageVerdict.classification}
-                          </span>
-                        </span>
-                      </span>
-                      <span className="font-mono tabular-nums text-[#94A3B8]">
-                        Conf {Math.round(currentRun.triageVerdict.confidence * 100)}% · Healer:{' '}
-                        {currentRun.triageVerdict.allowHealing ? 'Authorized (POM Only)' : 'Blocked'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-[#CBD5E1] leading-relaxed">
-                      {currentRun.triageVerdict.rationale}
-                    </p>
-                  </div>
-                )}
-
-                {!currentRun?.healingAttempts.length ? (
-                  <div className="py-12 text-center text-sm text-[#64748B]">
-                    {currentRun?.triageVerdict?.classification === 'CLEAN_PASS'
-                      ? 'Clean pass — Triage confirmed zero fragility and Healer was not required.'
-                      : 'Run the pipeline to inspect Triage classification and POM-scoped DOM/Visual Healer diffs.'}
+                {!currentRun?.triageVerdict ? (
+                  <div className="py-16 text-center text-sm text-[#64748B]">
+                    {isRunning
+                      ? 'Triage / Failure Classifier Agent is separating real Salesforce defects from test fragility...'
+                      : 'Run the pipeline to inspect the Triage classification verdict, confidence score, and Do-Not-Mask-Bugs enforcement.'}
                   </div>
                 ) : (
-                  currentRun.healingAttempts.map((attempt) => (
-                    <div key={attempt.attemptNumber} className="space-y-3">
+                  <div className="space-y-4">
+                    <div
+                      className={`border rounded-md p-4 space-y-2.5 ${
+                        currentRun.triageVerdict.classification === 'PRODUCT_DEFECT'
+                          ? 'bg-[#1A1014] border-[#EF4444]/40'
+                          : 'bg-[#151E32] border-[#1E293B]'
+                      }`}
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-medium text-[#F8FAFC]">
-                          Target File:{' '}
-                          <span className="font-mono text-[#38BDF8]">{attempt.targetFile}</span>
+                        <span className="font-semibold text-[#F8FAFC] flex items-center gap-1.5">
+                          {currentRun.triageVerdict.classification === 'PRODUCT_DEFECT' ? (
+                            <AlertOctagon className="w-4 h-4 text-[#EF4444]" />
+                          ) : (
+                            <Scale className="w-4 h-4 text-[#38BDF8]" />
+                          )}
+                          <span>
+                            Classification:{' '}
+                            <span
+                              className={`font-mono ${
+                                currentRun.triageVerdict.classification === 'PRODUCT_DEFECT'
+                                  ? 'text-[#EF4444]'
+                                  : currentRun.triageVerdict.classification === 'CLEAN_PASS'
+                                    ? 'text-[#22C55E]'
+                                    : 'text-[#38BDF8]'
+                              }`}
+                            >
+                              {currentRun.triageVerdict.classification}
+                            </span>
+                          </span>
                         </span>
-                        <span
-                          className={`font-mono ${
-                            attempt.status === 'product_defect'
-                              ? 'text-[#EF4444]'
-                              : 'text-[#22C55E]'
+                        <span className="font-mono tabular-nums text-[#94A3B8]">
+                          Confidence {Math.round(currentRun.triageVerdict.confidence * 100)}% ·{' '}
+                          {(currentRun.triageVerdict.durationMs / 1000).toFixed(2)}s
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 text-xs font-mono">
+                        <div className="bg-[#0B1120] border border-[#1E293B] rounded px-3 py-2">
+                          <div className="text-[11px] text-[#64748B]">Failing Target</div>
+                          <div className="text-[#E2E8F0] mt-0.5">
+                            {currentRun.triageVerdict.failingTarget}
+                          </div>
+                        </div>
+                        <div className="bg-[#0B1120] border border-[#1E293B] rounded px-3 py-2">
+                          <div className="text-[11px] text-[#64748B]">Healer Gate</div>
+                          <div
+                            className={`mt-0.5 ${
+                              currentRun.triageVerdict.allowHealing
+                                ? 'text-[#22C55E]'
+                                : currentRun.triageVerdict.classification === 'PRODUCT_DEFECT'
+                                  ? 'text-[#EF4444]'
+                                  : 'text-[#94A3B8]'
+                            }`}
+                          >
+                            {currentRun.triageVerdict.allowHealing
+                              ? 'Authorized (POM Only)'
+                              : currentRun.triageVerdict.classification === 'PRODUCT_DEFECT'
+                                ? 'Blocked (Real Bug)'
+                                : 'Not Needed'}
+                          </div>
+                        </div>
+                        <div className="bg-[#0B1120] border border-[#1E293B] rounded px-3 py-2">
+                          <div className="text-[11px] text-[#64748B]">Do-Not-Mask Policy</div>
+                          <div className="text-[#22C55E] mt-0.5">Enforced</div>
+                        </div>
+                      </div>
+
+                      <p className="text-xs text-[#CBD5E1] leading-relaxed">
+                        {currentRun.triageVerdict.rationale}
+                      </p>
+                    </div>
+
+                    <div className="bg-[#0B1120] border border-[#1E293B] rounded-md p-3.5 space-y-1.5">
+                      <div className="text-[11px] font-medium text-[#94A3B8]">
+                        Execution &amp; MCP Evidence Evaluated by Triage
+                      </div>
+                      <pre className="text-xs font-mono text-[#CBD5E1] whitespace-pre-wrap overflow-x-auto">
+                        {currentRun.triageVerdict.evidence}
+                      </pre>
+                    </div>
+
+                    {currentRun.triageVerdict.allowHealing && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setOutputTab('dom_healer')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#151E32] hover:bg-[#1B2640] border border-[#38BDF8]/40 text-xs text-[#38BDF8]"
+                        >
+                          <Crosshair className="w-3.5 h-3.5" />
+                          <span>Inspect DOM/Visual Healer Snapshots &amp; Fix Logic</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Tab 3: Dedicated DOM/Visual POM-Scoped Healer Activity Visualizer */}
+            {outputTab === 'dom_healer' && (
+              <div className="space-y-5">
+                {!currentRun?.healingAttempts.length ? (
+                  <div className="py-16 text-center space-y-2">
+                    <Crosshair className="w-6 h-6 text-[#64748B] mx-auto" />
+                    <div className="text-sm font-medium text-[#E2E8F0]">
+                      {currentRun?.triageVerdict?.classification === 'CLEAN_PASS'
+                        ? 'Zero Healing Required — Clean First Pass'
+                        : 'DOM/Visual POM-Scoped Healer Standby'}
+                    </div>
+                    <p className="text-xs text-[#64748B] max-w-md mx-auto">
+                      {currentRun?.triageVerdict?.classification === 'CLEAN_PASS'
+                        ? 'BaseSalesforcePage and proactive Learner guardrails prevented locator drift on the first run.'
+                        : 'Run the pipeline with an LWC Strict-Mode Collision or Teleported Combobox drill to inspect before/after element DOM & ARIA snapshots and locator fix reasoning.'}
+                    </p>
+                  </div>
+                ) : (
+                  currentRun.healingAttempts.map((attempt) => {
+                    const { before, after, logic } = deriveFallbackSnapshots(attempt);
+                    const isBlockedDefect = attempt.status === 'product_defect';
+
+                    return (
+                      <div key={attempt.attemptNumber} className="space-y-4">
+                        {/* Scope & Target Banner */}
+                        <div
+                          className={`border rounded-md p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                            isBlockedDefect
+                              ? 'bg-[#1A1014] border-[#EF4444]/40'
+                              : 'bg-[#151E32] border-[#1E293B]'
                           }`}
                         >
-                          {attempt.status === 'product_defect'
-                            ? 'Do-Not-Mask-Bugs Enforced'
-                            : 'POM Patched · Spec Assertions Untouched'}
-                        </span>
-                      </div>
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Wrench
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  isBlockedDefect ? 'text-[#EF4444]' : 'text-[#38BDF8]'
+                                }`}
+                              />
+                              <span className="font-semibold text-[#F8FAFC]">
+                                {isBlockedDefect
+                                  ? 'Healer Bypassed — Real Application Defect'
+                                  : `POM-Scoped Patch #${attempt.attemptNumber}`}
+                              </span>
+                              <span className="font-mono text-[#38BDF8] truncate">
+                                {attempt.targetFile}
+                              </span>
+                            </div>
+                            <div className="text-[#94A3B8]">
+                              {attempt.failingTestId} · {attempt.failingTestTitle}
+                            </div>
+                          </div>
 
-                      {attempt.visualLayoutContext && (
-                        <div className="bg-[#0B1120] border border-[#1E293B] rounded p-3 text-xs">
-                          <div className="text-[11px] font-medium text-[#94A3B8] mb-1">
-                            DOM / Visual Layout Context (ARIA Bounding Boxes)
+                          <div className="flex items-center gap-3 font-mono text-[11px] shrink-0">
+                            <span
+                              className={
+                                isBlockedDefect ? 'text-[#EF4444]' : 'text-[#22C55E]'
+                              }
+                            >
+                              {isBlockedDefect
+                                ? 'Spec Assertion Protected'
+                                : 'Spec Assertions Untouched'}
+                            </span>
+                            {attempt.durationMs > 0 && (
+                              <span className="tabular-nums text-[#64748B]">
+                                {(attempt.durationMs / 1000).toFixed(2)}s
+                              </span>
+                            )}
                           </div>
-                          <code className="font-mono text-[#38BDF8] break-words">
-                            {attempt.visualLayoutContext}
-                          </code>
                         </div>
-                      )}
 
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        <div className="bg-[#1A1014] border border-[#EF4444]/30 rounded-md p-3">
-                          <div className="text-[11px] font-mono text-[#FCA5A5] mb-1.5">
-                            Before (Broken Locator / Failing Assertion)
+                        {/* Before / After Element Snapshots (DOM + ARIA + Bounding Box) */}
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-display font-semibold text-[#F8FAFC] flex items-center gap-1.5">
+                              <GitCompare className="w-3.5 h-3.5 text-[#38BDF8]" />
+                              <span>Before / After Element Snapshots (DOM, ARIA &amp; Geometry)</span>
+                            </span>
+                            <span className="font-mono text-[11px] text-[#64748B]">
+                              ariaSnapshot(&#123; boxes: true &#125;)
+                            </span>
                           </div>
-                          <pre className="text-xs font-mono text-[#FECACA] whitespace-pre-wrap overflow-x-auto">
-                            {attempt.brokenSnippet}
-                          </pre>
-                        </div>
-                        <div className="bg-[#0E1E19] border border-[#22C55E]/30 rounded-md p-3">
-                          <div className="text-[11px] font-mono text-[#86EFAC] mb-1.5">
-                            After (POM-Scoped Guardrail / Preserved)
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            {/* BEFORE SNAPSHOT */}
+                            <div className="bg-[#0B1120] border border-[#EF4444]/35 rounded-md overflow-hidden flex flex-col">
+                              <div className="px-3 py-2 bg-[#1A1014] border-b border-[#EF4444]/25 flex items-center justify-between gap-2 text-[11px] font-mono">
+                                <span className="text-[#FCA5A5] font-semibold">
+                                  BEFORE · {before.status.replace('_', ' ').toUpperCase()}
+                                </span>
+                                <span className="tabular-nums text-[#FCA5A5]">
+                                  {before.matchCount} match{before.matchCount === 1 ? '' : 'es'}
+                                </span>
+                              </div>
+                              <div className="p-3 space-y-2.5 text-xs flex-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-medium text-[#F8FAFC]">{before.label}</span>
+                                  <span className="font-mono text-[11px] text-[#94A3B8]">
+                                    role=&quot;{before.role}&quot; · {before.lwcTag}
+                                  </span>
+                                </div>
+                                <div className="bg-[#131929] border border-dashed border-[#EF4444]/40 rounded px-2.5 py-1.5 font-mono text-[11px] text-[#FCA5A5] break-words">
+                                  Geometry: {before.boundingBox}
+                                </div>
+                                <div>
+                                  <div className="text-[11px] text-[#64748B] mb-1">DOM Element</div>
+                                  <pre className="bg-[#0F172A] border border-[#1E293B] rounded p-2 text-[11px] font-mono text-[#FECACA] whitespace-pre-wrap overflow-x-auto">
+                                    {before.domSnippet}
+                                  </pre>
+                                </div>
+                                <div>
+                                  <div className="text-[11px] text-[#64748B] mb-1">ARIA Snapshot</div>
+                                  <pre className="bg-[#0F172A] border border-[#1E293B] rounded p-2 text-[11px] font-mono text-[#CBD5E1] whitespace-pre-wrap overflow-x-auto">
+                                    {before.ariaSnippet}
+                                  </pre>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* AFTER SNAPSHOT */}
+                            <div
+                              className={`bg-[#0B1120] border rounded-md overflow-hidden flex flex-col ${
+                                isBlockedDefect ? 'border-[#F59E0B]/40' : 'border-[#22C55E]/35'
+                              }`}
+                            >
+                              <div
+                                className={`px-3 py-2 border-b flex items-center justify-between gap-2 text-[11px] font-mono ${
+                                  isBlockedDefect
+                                    ? 'bg-[#1A1610] border-[#F59E0B]/25 text-[#FCD34D]'
+                                    : 'bg-[#0E1E19] border-[#22C55E]/25 text-[#86EFAC]'
+                                }`}
+                              >
+                                <span className="font-semibold">
+                                  AFTER ·{' '}
+                                  {isBlockedDefect
+                                    ? 'ASSERTION PRESERVED'
+                                    : after.status.replace('_', ' ').toUpperCase()}
+                                </span>
+                                <span className="tabular-nums">
+                                  {after.matchCount} match{after.matchCount === 1 ? '' : 'es'}
+                                </span>
+                              </div>
+                              <div className="p-3 space-y-2.5 text-xs flex-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-medium text-[#F8FAFC]">{after.label}</span>
+                                  <span className="font-mono text-[11px] text-[#94A3B8]">
+                                    role=&quot;{after.role}&quot; · {after.lwcTag}
+                                  </span>
+                                </div>
+                                <div
+                                  className={`bg-[#131929] border rounded px-2.5 py-1.5 font-mono text-[11px] break-words ${
+                                    isBlockedDefect
+                                      ? 'border-[#F59E0B]/40 text-[#FCD34D]'
+                                      : 'border-[#22C55E]/40 text-[#86EFAC]'
+                                  }`}
+                                >
+                                  Geometry: {after.boundingBox}
+                                </div>
+                                <div>
+                                  <div className="text-[11px] text-[#64748B] mb-1">
+                                    Resolved Target / Guardrail
+                                  </div>
+                                  <pre className="bg-[#0F172A] border border-[#1E293B] rounded p-2 text-[11px] font-mono text-[#DCFCE7] whitespace-pre-wrap overflow-x-auto">
+                                    {after.domSnippet}
+                                  </pre>
+                                </div>
+                                <div>
+                                  <div className="text-[11px] text-[#64748B] mb-1">
+                                    Verified ARIA Node
+                                  </div>
+                                  <pre className="bg-[#0F172A] border border-[#1E293B] rounded p-2 text-[11px] font-mono text-[#CBD5E1] whitespace-pre-wrap overflow-x-auto">
+                                    {after.ariaSnippet}
+                                  </pre>
+                                </div>
+                              </div>
+                            </div>
                           </div>
-                          <pre className="text-xs font-mono text-[#DCFCE7] whitespace-pre-wrap overflow-x-auto">
-                            {attempt.healedSnippet}
-                          </pre>
                         </div>
+
+                        {/* Locator Fix Decision Logic Pipeline */}
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-display font-semibold text-[#F8FAFC] flex items-center gap-1.5">
+                              <Crosshair className="w-3.5 h-3.5 text-[#38BDF8]" />
+                              <span>Locator Fix Decision Logic ({logic.length} Steps)</span>
+                            </span>
+                            <span className="font-mono text-[11px] text-[#64748B]">
+                              Multi-Signal Resolution
+                            </span>
+                          </div>
+
+                          <div className="border border-[#1E293B] rounded-md divide-y divide-[#1E293B] bg-[#0B1120]">
+                            {logic.map((item) => {
+                              const meta = SIGNAL_LABELS[item.signal] ?? SIGNAL_LABELS.aria_tree;
+                              return (
+                                <div key={item.step} className="p-3 space-y-1 text-xs">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-mono font-medium text-[#F8FAFC]">
+                                      Step {item.step}
+                                    </span>
+                                    <span className={`font-mono text-[11px] ${meta.color}`}>
+                                      {meta.label}
+                                    </span>
+                                  </div>
+                                  <p className="text-[#CBD5E1] leading-relaxed">{item.reasoning}</p>
+                                  <div className="text-[11px] font-mono text-[#38BDF8]">
+                                    → {item.outcome}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* POM-Scoped Code Diff */}
+                        <div className="space-y-2">
+                          <div className="text-xs font-display font-semibold text-[#F8FAFC]">
+                            Page Object Patch Diff ({attempt.targetFile})
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            <div className="bg-[#1A1014] border border-[#EF4444]/30 rounded-md p-3">
+                              <div className="text-[11px] font-mono text-[#FCA5A5] mb-1.5">
+                                - Before (Failing Locator)
+                              </div>
+                              <pre className="text-xs font-mono text-[#FECACA] whitespace-pre-wrap overflow-x-auto">
+                                {attempt.brokenSnippet}
+                              </pre>
+                            </div>
+                            <div className="bg-[#0E1E19] border border-[#22C55E]/30 rounded-md p-3">
+                              <div className="text-[11px] font-mono text-[#86EFAC] mb-1.5">
+                                + After (Resilient POM Locator)
+                              </div>
+                              <pre className="text-xs font-mono text-[#DCFCE7] whitespace-pre-wrap overflow-x-auto">
+                                {attempt.healedSnippet}
+                              </pre>
+                            </div>
+                          </div>
+                        </div>
+
+                        {attempt.ragMemoryUsed.length > 0 && (
+                          <div className="text-xs text-[#94A3B8] bg-[#0B1120] border border-[#1E293B] rounded px-3 py-2">
+                            <span className="text-[#64748B] mr-2">RAG Failure Memory Consulted:</span>
+                            <span className="font-mono text-[#CBD5E1]">
+                              {attempt.ragMemoryUsed.join(' · ')}
+                            </span>
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             )}

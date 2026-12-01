@@ -907,13 +907,40 @@ ${snapshot.ariaTree}
       patchedPageObjectCode: string;
       mcpSnapshotEvidence: string;
       visualLayoutContext: string;
+      beforeElementSnapshot: {
+        label: string;
+        role: string;
+        lwcTag: string;
+        domSnippet: string;
+        ariaSnippet: string;
+        boundingBox: string;
+        matchCount: number;
+        status: 'ambiguous' | 'detached' | 'missing' | 'unique_match';
+      };
+      afterElementSnapshot: {
+        label: string;
+        role: string;
+        lwcTag: string;
+        domSnippet: string;
+        ariaSnippet: string;
+        boundingBox: string;
+        matchCount: number;
+        status: 'ambiguous' | 'detached' | 'missing' | 'unique_match';
+      };
+      locatorFixLogic: Array<{
+        step: number;
+        signal: 'aria_tree' | 'visual_geometry' | 'rag_memory' | 'locator_cache' | 'pom_scope';
+        reasoning: string;
+        outcome: string;
+      }>;
     }>({
       thinkingLevel: ThinkingLevel.HIGH,
       systemInstruction: `You are the ForceGrid Locator & DOM/Visual Healer Agent.
 STRICT BOUNDARY RULES:
 1. You ONLY modify the affected Page Object file (${pomPath}). NEVER touch or weaken assertions inside ${specPath}.
 2. Use the ARIA tree, bounding-box visual geometry, RAG failure memory, and Locator Cache to craft a resilient role-based/label-based locator.
-3. Keep ${pomClassName} extending BaseSalesforcePage and preserve ALL existing methods for prior stories.`,
+3. Keep ${pomClassName} extending BaseSalesforcePage and preserve ALL existing methods for prior stories.
+4. Populate beforeElementSnapshot (the broken/ambiguous/detached element state), afterElementSnapshot (the uniquely resolved target element state with matchCount=1 and status="unique_match"), and locatorFixLogic (3 to 4 explicit reasoning steps explaining how each signal produced the replacement locator).`,
       prompt: `
 AFFECTED PAGE OBJECT FILE: ${pomPath}
 TRIAGE VERDICT: ${triageVerdict.classification} — ${triageVerdict.rationale}
@@ -949,6 +976,80 @@ ${candidatePomCode}
           patchedPageObjectCode: { type: Type.STRING },
           mcpSnapshotEvidence: { type: Type.STRING },
           visualLayoutContext: { type: Type.STRING },
+          beforeElementSnapshot: {
+            type: Type.OBJECT,
+            properties: {
+              label: { type: Type.STRING },
+              role: { type: Type.STRING },
+              lwcTag: { type: Type.STRING },
+              domSnippet: { type: Type.STRING },
+              ariaSnippet: { type: Type.STRING },
+              boundingBox: { type: Type.STRING },
+              matchCount: { type: Type.INTEGER },
+              status: {
+                type: Type.STRING,
+                enum: ['ambiguous', 'detached', 'missing', 'unique_match'],
+              },
+            },
+            required: [
+              'label',
+              'role',
+              'lwcTag',
+              'domSnippet',
+              'ariaSnippet',
+              'boundingBox',
+              'matchCount',
+              'status',
+            ],
+          },
+          afterElementSnapshot: {
+            type: Type.OBJECT,
+            properties: {
+              label: { type: Type.STRING },
+              role: { type: Type.STRING },
+              lwcTag: { type: Type.STRING },
+              domSnippet: { type: Type.STRING },
+              ariaSnippet: { type: Type.STRING },
+              boundingBox: { type: Type.STRING },
+              matchCount: { type: Type.INTEGER },
+              status: {
+                type: Type.STRING,
+                enum: ['ambiguous', 'detached', 'missing', 'unique_match'],
+              },
+            },
+            required: [
+              'label',
+              'role',
+              'lwcTag',
+              'domSnippet',
+              'ariaSnippet',
+              'boundingBox',
+              'matchCount',
+              'status',
+            ],
+          },
+          locatorFixLogic: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                step: { type: Type.INTEGER },
+                signal: {
+                  type: Type.STRING,
+                  enum: [
+                    'aria_tree',
+                    'visual_geometry',
+                    'rag_memory',
+                    'locator_cache',
+                    'pom_scope',
+                  ],
+                },
+                reasoning: { type: Type.STRING },
+                outcome: { type: Type.STRING },
+              },
+              required: ['step', 'signal', 'reasoning', 'outcome'],
+            },
+          },
         },
         required: [
           'rootCauseAnalysis',
@@ -959,6 +1060,9 @@ ${candidatePomCode}
           'patchedPageObjectCode',
           'mcpSnapshotEvidence',
           'visualLayoutContext',
+          'beforeElementSnapshot',
+          'afterElementSnapshot',
+          'locatorFixLogic',
         ],
       },
     });
@@ -975,7 +1079,7 @@ ${candidatePomCode}
       pageObjectClass: pomClassName,
       elementName: healResult.elementName || 'Healed Lightning Control',
       resilientLocator: healResult.resilientLocator || healResult.healedSnippet,
-      boundingBoxHint: healResult.visualLayoutContext?.slice(0, 80),
+      boundingBoxHint: healResult.afterElementSnapshot?.boundingBox || healResult.visualLayoutContext?.slice(0, 80),
       verifiedInRelease: run.targetRelease,
       hitCount: 1,
       updatedAt: new Date().toISOString(),
@@ -995,6 +1099,9 @@ ${candidatePomCode}
       targetFile: pomPath,
       mcpSnapshotEvidence: healResult.mcpSnapshotEvidence,
       visualLayoutContext: healResult.visualLayoutContext,
+      beforeElementSnapshot: healResult.beforeElementSnapshot,
+      afterElementSnapshot: healResult.afterElementSnapshot,
+      locatorFixLogic: healResult.locatorFixLogic,
       ragMemoryUsed: ragCitations
         .filter((c) => c.document.category === 'failure_memory')
         .map((c) => c.document.title),
@@ -1035,6 +1142,42 @@ ${candidatePomCode}
         targetFile: specPath,
         mcpSnapshotEvidence: triageVerdict.evidence,
         visualLayoutContext: activeDrill.visualBoxes,
+        beforeElementSnapshot: {
+          label: 'Expected Validation Error Alert',
+          role: 'alert',
+          lwcTag: 'lightning-messages / forceToastMessage',
+          domSnippet: '<div role="status" class="forceToastMessage">Record saved successfully</div>',
+          ariaSnippet: '- status "Lightning Toast": "Record saved successfully"\n- alert: <not present in DOM>',
+          boundingBox: '[box=520,72,400,44] (toast rendered instead of validation alert)',
+          matchCount: 0,
+          status: 'missing',
+        },
+        afterElementSnapshot: {
+          label: 'Unmodified Spec Assertion (Protected)',
+          role: 'alert',
+          lwcTag: 'No POM patch applied',
+          domSnippet: 'expect(this.page.getByRole("alert")).toContainText("Amount is required") // Preserved',
+          ariaSnippet: 'Healer skipped — genuine Salesforce business rule defect must remain red',
+          boundingBox: 'N/A — blocked by Do-Not-Mask-Bugs policy',
+          matchCount: 0,
+          status: 'missing',
+        },
+        locatorFixLogic: [
+          {
+            step: 1,
+            signal: 'aria_tree',
+            reasoning:
+              'Playwright MCP ARIA snapshot confirmed a success toast rendered instead of the required validation alert.',
+            outcome: 'Verified locator itself is healthy; application behavior violated AC.',
+          },
+          {
+            step: 2,
+            signal: 'pom_scope',
+            reasoning:
+              'Triage Agent set allowHealing=false under the Hard Do-Not-Mask-Bugs policy.',
+            outcome: 'Aborted locator mutation, kept failing assertion intact, and drafted Jira Bug.',
+          },
+        ],
         ragMemoryUsed: [],
         durationMs: 0,
       };
