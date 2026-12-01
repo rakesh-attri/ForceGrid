@@ -1,0 +1,6 @@
+{
+  "name": "ForceGrid",
+  "description": "Self-learning multi-agent Playwright automation framework and 3-stage Hybrid RAG studio for Salesforce Lightning with External Client App JWT login, Jira MCP, and Playwright MCP.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
