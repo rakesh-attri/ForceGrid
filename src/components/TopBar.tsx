@@ -1,12 +1,15 @@
 import { Download, Loader2, Play } from 'lucide-react';
-import { TargetLanguage } from '../types/forcegrid';
+import { SfEnvProfile, TargetLanguage } from '../types/forcegrid';
 import { WorkspaceTab } from './Sidebar';
 
 interface TopBarProps {
   activeTab: WorkspaceTab;
   selectedStoryKey: string;
   targetRelease: string;
+  envProfile: SfEnvProfile;
   language: TargetLanguage;
+  automatedCount: number;
+  totalStoriesCount: number;
   isRunning: boolean;
   canExportZip: boolean;
   onRunPipeline: () => void;
@@ -14,18 +17,21 @@ interface TopBarProps {
 }
 
 const TAB_TITLES: Record<WorkspaceTab, string> = {
-  orchestrator: 'Orchestrator Pipeline',
+  orchestrator: '7-Agent Orchestrator Pipeline',
+  framework: 'Universal Repository',
   mcp: 'Jira & MCP Explorer',
   rag: 'Self-Learning & RAG',
-  framework: 'Generated Framework',
-  reports: 'Execution Reports',
+  reports: 'Execution Reports & Trace Spans',
 };
 
 export function TopBar({
   activeTab,
   selectedStoryKey,
   targetRelease,
+  envProfile,
   language,
+  automatedCount,
+  totalStoriesCount,
   isRunning,
   canExportZip,
   onRunPipeline,
@@ -50,11 +56,15 @@ export function TopBar({
       <div className="hidden lg:flex items-center gap-2.5 text-xs text-[#94A3B8] whitespace-nowrap">
         <span className="font-mono text-[#E2E8F0]">{selectedStoryKey}</span>
         <span aria-hidden="true">·</span>
+        <span className="font-mono uppercase text-[#38BDF8]">{envProfile}</span>
+        <span aria-hidden="true">·</span>
         <span>{targetRelease}</span>
         <span aria-hidden="true">·</span>
         <span className="font-mono">{language === 'ts' ? 'TypeScript' : 'JavaScript'}</span>
         <span aria-hidden="true">·</span>
-        <span>Playwright Test Agents</span>
+        <span className="font-mono tabular-nums">
+          {automatedCount}/{totalStoriesCount} Automated
+        </span>
       </div>
 
       {/* Zone 3: Single Primary Action */}
@@ -66,7 +76,7 @@ export function TopBar({
             className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-medium bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Download Framework ZIP</span>
+            <span>Download Universal Repo ZIP</span>
           </button>
         ) : (
           <button
@@ -78,12 +88,12 @@ export function TopBar({
             {isRunning ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Running Agents...</span>
+                <span>Running 7-Agent Graph...</span>
               </>
             ) : (
               <>
                 <Play className="w-3.5 h-3.5" />
-                <span>Run Agent Pipeline</span>
+                <span>Automate Into Repo</span>
               </>
             )}
           </button>

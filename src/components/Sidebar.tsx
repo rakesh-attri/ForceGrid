@@ -1,10 +1,11 @@
 import {
   BookOpen,
-  FileCode2,
   FileBarChart2,
+  FolderGit2,
   GitBranch,
   TerminalSquare,
 } from 'lucide-react';
+import { SfEnvProfile } from '../types/forcegrid';
 
 export type WorkspaceTab =
   | 'orchestrator'
@@ -18,12 +19,15 @@ interface SidebarProps {
   onSelectTab: (tab: WorkspaceTab) => void;
   counts: {
     stories: number;
+    automatedStories: number;
     rules: number;
     ragDocs: number;
     files: number;
     runs: number;
   };
+  envProfile: SfEnvProfile;
   jiraLiveConfigured: boolean;
+  langfuseConfigured: boolean;
   activeModel: string;
 }
 
@@ -32,30 +36,32 @@ const NAV_ITEMS: Array<{
   label: string;
   icon: typeof GitBranch;
 }> = [
-  { id: 'orchestrator', label: 'Orchestrator Pipeline', icon: GitBranch },
+  { id: 'orchestrator', label: '7-Agent Pipeline', icon: GitBranch },
+  { id: 'framework', label: 'Universal Repository', icon: FolderGit2 },
   { id: 'mcp', label: 'Jira & MCP Explorer', icon: TerminalSquare },
   { id: 'rag', label: 'Self-Learning & RAG', icon: BookOpen },
-  { id: 'framework', label: 'Generated Framework', icon: FileCode2 },
-  { id: 'reports', label: 'Execution Reports', icon: FileBarChart2 },
+  { id: 'reports', label: 'Reports & Traces', icon: FileBarChart2 },
 ];
 
 export function Sidebar({
   activeTab,
   onSelectTab,
   counts,
+  envProfile,
   jiraLiveConfigured,
+  langfuseConfigured,
   activeModel,
 }: SidebarProps) {
   const getCount = (id: WorkspaceTab) => {
     switch (id) {
       case 'orchestrator':
         return counts.runs > 0 ? `${counts.runs}` : '';
-      case 'mcp':
-        return `${counts.stories}`;
-      case 'rag':
-        return `${counts.rules + counts.ragDocs}`;
       case 'framework':
         return `${counts.files}`;
+      case 'mcp':
+        return `${counts.automatedStories}/${counts.stories}`;
+      case 'rag':
+        return `${counts.rules + counts.ragDocs}`;
       case 'reports':
         return `${counts.runs}`;
     }
@@ -64,7 +70,7 @@ export function Sidebar({
   return (
     <aside className="w-[248px] shrink-0 bg-[#0B1120] border-r border-[#1E293B] flex flex-col justify-between select-none">
       <div>
-        <div className="h-14 px-5 flex items-center border-b border-[#1E293B]">
+        <div className="h-14 px-5 flex items-center justify-between border-b border-[#1E293B]">
           <button
             type="button"
             onClick={() => onSelectTab('orchestrator')}
@@ -74,6 +80,9 @@ export function Sidebar({
               ForceGrid
             </span>
           </button>
+          <span className="font-mono text-[11px] uppercase text-[#38BDF8]">
+            {envProfile}
+          </span>
         </div>
 
         <nav className="p-3 space-y-1" aria-label="Workspace navigation">
@@ -125,12 +134,14 @@ export function Sidebar({
           </span>
         </div>
         <div className="flex items-center justify-between">
-          <span>Auth Mode</span>
-          <span className="font-mono text-[#94A3B8]">ECA JWT</span>
+          <span>Telemetry</span>
+          <span className="text-[#94A3B8]">
+            {langfuseConfigured ? 'Langfuse' : 'Local Spans'}
+          </span>
         </div>
         <div className="flex items-center justify-between">
-          <span>Reporter</span>
-          <span className="text-[#94A3B8]">ReportingLabs</span>
+          <span>Auth Mode</span>
+          <span className="font-mono text-[#94A3B8]">ECA JWT</span>
         </div>
       </div>
     </aside>

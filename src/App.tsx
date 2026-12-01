@@ -5,13 +5,17 @@ import {
   AgentRole,
   AgentRun,
   FailureDrillMode,
+  GeneratedFile,
   JiraStory,
+  LintAudit,
   PlaywrightSnapshot,
   PreventionRule,
   RagDocument,
-  SalesforceEnv,
   SalesforcePersona,
+  SfEnvProfile,
   TargetLanguage,
+  TestPlan,
+  UniversalRepoState,
   WorkspaceBootstrapState,
 } from './types/forcegrid';
 import { FrameworkIdeView } from './components/FrameworkIdeView';
@@ -21,6 +25,15 @@ import { ReportsView } from './components/ReportsView';
 import { SelfLearningRagView } from './components/SelfLearningRagView';
 import { Sidebar, WorkspaceTab } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
+
+const EMPTY_REPO: UniversalRepoState = {
+  language: 'ts',
+  activeEnvProfile: 'qa',
+  personas: ['System Admin', 'Sales Rep', 'Read-Only User'],
+  sharedPageObjects: {},
+  automatedStories: {},
+  locatorCache: [],
+};
 
 export default function App() {
   const [loading, setLoading] = useState(true);
@@ -33,14 +46,26 @@ export default function App() {
     Omit<PreventionRule, 'embedding'>[]
   >([]);
   const [runs, setRuns] = useState<AgentRun[]>([]);
+  const [universalRepo, setUniversalRepo] = useState<UniversalRepoState>(EMPTY_REPO);
+  const [universalFiles, setUniversalFiles] = useState<GeneratedFile[]>([]);
+  const [universalLintAudit, setUniversalLintAudit] = useState<LintAudit | undefined>(
+    undefined
+  );
   const [jiraLiveConfigured, setJiraLiveConfigured] = useState(false);
+  const [langfuseConfigured, setLangfuseConfigured] = useState(false);
   const [activeModel, setActiveModel] = useState('gemini-4-hydrogen');
   const [embeddingModel, setEmbeddingModel] = useState('gemini-embedding-2');
 
   // Active run configuration
   const [selectedStoryKey, setSelectedStoryKey] = useState('SFQA-101');
+  const [queuedStoryKeys, setQueuedStoryKeys] = useState<string[]>(['SFQA-101', 'SFQA-102']);
+  const [queueProgress, setQueueProgress] = useState<{
+    current: number;
+    total: number;
+    storyKey: string;
+  } | null>(null);
   const [targetRelease, setTargetRelease] = useState("Summer '26");
-  const [sfEnv, setSfEnv] = useState<SalesforceEnv>('sandbox');
+  const [envProfile, setEnvProfile] = useState<SfEnvProfile>('qa');
   const [language, setLanguage] = useState<TargetLanguage>('ts');
   const [personas, setPersonas] = useState<SalesforcePersona[]>([
     'System Admin',
@@ -48,6 +73,7 @@ export default function App() {
     'Read-Only User',
   ]);
   const [useReranker, setUseReranker] = useState(true);
+  const [pauseAfterPlan, setPauseAfterPlan] = useState(false);
   const [failureDrill, setFailureDrill] = useState<FailureDrillMode>(
     'auto_lwc_strict_mode'
   );
@@ -70,7 +96,14 @@ export default function App() {
       setRagDocs(data.ragDocs);
       setPreventionRules(data.preventionRules);
       setRuns(data.runs);
+      setUniversalRepo(data.universalRepo);
+      setUniversalFiles(data.universalFiles);
+      setUniversalLintAudit(data.universalLintAudit);
+      setLanguage(data.universalRepo.language);
+      setEnvProfile(data.universalRepo.activeEnvProfile);
+      setPersonas(data.universalRepo.personas);
       setJiraLiveConfigured(data.jiraLiveConfigured);
+      setLangfuseConfigured(data.langfuseConfigured);
       setActiveModel(data.activeModel);
       setEmbeddingModel(data.embeddingModel);
       if (data.stories[0]) {
@@ -101,22 +134,163 @@ export default function App() {
     });
   };
 
-  const handleRunPipeline = async (overrideStoryKey?: string) => {
-    const storyKeyToRun = overrideStoryKey || selectedStoryKey;
-    const storyObj = stories.find((s) => s.key === storyKeyToRun);
+  const handleToggleQueuedStory = (key: string) => {
+    setQueuedStoryKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
 
-    setActiveTab('orchestrator');
-    setIsRunning(true);
+  const consumeSseStream = async (response: Response) => {
+    if (!response.ok || !response.body) {
+      throw new Error(`Pipeline server responded with HTTP ${response.status}.`);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const frames = buffer.split('\n\n');
+      buffer = frames.pop() ?? '';
+
+      for (const frame of frames) {
+        const eventMatch = frame.match(/^event:\s*(.+)$/m);
+        const dataMatch = frame.match(/^data:\s*(.+)$/m);
+        if (!eventMatch || !dataMatch) continue;
+
+        const eventName = eventMatch[1].trim();
+        const payload = JSON.parse(dataMatch[1]);
+
+        if (eventName === 'init') {
+          setCurrentRun((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  id: payload.runId || prev.id,
+                  traceId: payload.traceId || prev.traceId,
+                }
+              : prev
+          );
+        } else if (eventName === 'stage') {
+          setActiveAgent(payload.activeAgent);
+          setActiveStepLabel(payload.step);
+        } else if (eventName === 'log') {
+          setCurrentRun((prev) =>
+            prev ? { ...prev, orchestratorLog: [...prev.orchestratorLog, payload] } : prev
+          );
+        } else if (eventName === 'span') {
+          setCurrentRun((prev) =>
+            prev
+              ? { ...prev, traceSpans: [...(prev.traceSpans ?? []), payload] }
+              : prev
+          );
+        } else if (eventName === 'mcp') {
+          setCurrentRun((prev) =>
+            prev ? { ...prev, mcpTrace: [...prev.mcpTrace, payload] } : prev
+          );
+        } else if (eventName === 'rag') {
+          setCurrentRun((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  ragCitations: payload.ragCitations,
+                  recalledPreventionRules: payload.recalledRules,
+                }
+              : prev
+          );
+        } else if (eventName === 'plan') {
+          setCurrentRun((prev) => (prev ? { ...prev, testPlan: payload } : prev));
+        } else if (eventName === 'plan_review_ready') {
+          setCurrentRun(payload.run);
+          setRuns((prev) => [
+            payload.run,
+            ...prev.filter((r) => r.id !== payload.run.id),
+          ]);
+        } else if (eventName === 'triage') {
+          setCurrentRun((prev) =>
+            prev ? { ...prev, triageVerdict: payload.triageVerdict } : prev
+          );
+        } else if (eventName === 'heal') {
+          setCurrentRun((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  healingAttempts: [...prev.healingAttempts, payload.attempt],
+                }
+              : prev
+          );
+        } else if (eventName === 'review') {
+          setCurrentRun((prev) =>
+            prev ? { ...prev, reviewerVerdict: payload } : prev
+          );
+        } else if (eventName === 'code') {
+          setUniversalFiles(payload.files);
+          setUniversalLintAudit(payload.lintAudit);
+          setCurrentRun((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  generatedFiles: payload.files,
+                  lintAudit: payload.lintAudit,
+                }
+              : prev
+          );
+        } else if (eventName === 'learn') {
+          setCurrentRun((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  learnedRules: [...prev.learnedRules, payload.rule],
+                }
+              : prev
+          );
+          if (payload.rule) {
+            setPreventionRules((prev) => [payload.rule, ...prev]);
+          }
+          if (payload.ragDoc) {
+            setRagDocs((prev) => [payload.ragDoc, ...prev]);
+          }
+        } else if (eventName === 'complete') {
+          const finishedRun = payload.run as AgentRun;
+          setCurrentRun(finishedRun);
+          setRuns((prev) => [finishedRun, ...prev.filter((r) => r.id !== finishedRun.id)]);
+          setSelectedReportRunId(finishedRun.id);
+          if (payload.universalRepo) setUniversalRepo(payload.universalRepo);
+          if (payload.universalFiles) setUniversalFiles(payload.universalFiles);
+          if (payload.universalLintAudit) setUniversalLintAudit(payload.universalLintAudit);
+          setStories((prev) =>
+            prev.map((s) =>
+              s.key === finishedRun.storyKey ? { ...s, status: 'Automated' } : s
+            )
+          );
+        } else if (eventName === 'error') {
+          setErrorMessage(payload.message || 'Multi-agent execution encountered an error.');
+        }
+      }
+    }
+  };
+
+  const runSingleStoryInternal = async (
+    storyKeyToRun: string,
+    allowPause: boolean
+  ) => {
+    const storyObj = stories.find((s) => s.key === storyKeyToRun);
+    setSelectedStoryKey(storyKeyToRun);
     setErrorMessage(null);
     setActiveAgent('orchestrator');
-    setActiveStepLabel('Initializing 5-Agent Orchestrator...');
+    setActiveStepLabel(`Initializing 7-Agent State Graph for ${storyKeyToRun}...`);
 
     const skeletonRun: AgentRun = {
       id: `live-${Date.now()}`,
+      traceId: `tr-live-${Date.now()}`,
       storyKey: storyKeyToRun,
       storySummary: storyObj?.summary || '',
-      targetRelease,
-      sfEnv,
+      targetRelease: storyObj?.targetRelease || targetRelease,
+      envProfile,
       language,
       personas,
       useReranker,
@@ -125,6 +299,7 @@ export default function App() {
       status: 'running',
       startedAt: new Date().toISOString(),
       orchestratorLog: [],
+      traceSpans: [],
       recalledPreventionRules: [],
       ragCitations: [],
       mcpTrace: [],
@@ -134,114 +309,31 @@ export default function App() {
     };
     setCurrentRun(skeletonRun);
 
+    const response = await fetch('/api/pipeline/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        storyKey: storyKeyToRun,
+        targetRelease: storyObj?.targetRelease || targetRelease,
+        envProfile,
+        language,
+        personas,
+        useReranker,
+        maxHealRetries: 3,
+        failureDrill,
+        pauseAfterPlan: allowPause,
+      }),
+    });
+
+    await consumeSseStream(response);
+  };
+
+  const handleRunPipeline = async (overrideStoryKey?: string) => {
+    const storyKeyToRun = overrideStoryKey || selectedStoryKey;
+    setActiveTab('orchestrator');
+    setIsRunning(true);
     try {
-      const response = await fetch('/api/pipeline/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          storyKey: storyKeyToRun,
-          targetRelease,
-          sfEnv,
-          language,
-          personas,
-          useReranker,
-          maxHealRetries: 3,
-          failureDrill,
-        }),
-      });
-
-      if (!response.ok || !response.body) {
-        throw new Error(`Pipeline server responded with HTTP ${response.status}.`);
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-
-        const frames = buffer.split('\n\n');
-        buffer = frames.pop() ?? '';
-
-        for (const frame of frames) {
-          const eventMatch = frame.match(/^event:\s*(.+)$/m);
-          const dataMatch = frame.match(/^data:\s*(.+)$/m);
-          if (!eventMatch || !dataMatch) continue;
-
-          const eventName = eventMatch[1].trim();
-          const payload = JSON.parse(dataMatch[1]);
-
-          if (eventName === 'stage') {
-            setActiveAgent(payload.activeAgent);
-            setActiveStepLabel(payload.step);
-          } else if (eventName === 'log') {
-            setCurrentRun((prev) =>
-              prev ? { ...prev, orchestratorLog: [...prev.orchestratorLog, payload] } : prev
-            );
-          } else if (eventName === 'mcp') {
-            setCurrentRun((prev) =>
-              prev ? { ...prev, mcpTrace: [...prev.mcpTrace, payload] } : prev
-            );
-          } else if (eventName === 'rag') {
-            setCurrentRun((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    ragCitations: payload.ragCitations,
-                    recalledPreventionRules: payload.recalledRules,
-                  }
-                : prev
-            );
-          } else if (eventName === 'plan') {
-            setCurrentRun((prev) => (prev ? { ...prev, testPlan: payload } : prev));
-          } else if (eventName === 'code') {
-            setCurrentRun((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    generatedFiles: payload.files,
-                    lintAudit: payload.lintAudit,
-                  }
-                : prev
-            );
-          } else if (eventName === 'heal') {
-            setCurrentRun((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    healingAttempts: [...prev.healingAttempts, payload.attempt],
-                  }
-                : prev
-            );
-          } else if (eventName === 'learn') {
-            setCurrentRun((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    learnedRules: [...prev.learnedRules, payload.rule],
-                    generatedFiles: payload.files || prev.generatedFiles,
-                  }
-                : prev
-            );
-            if (payload.rule) {
-              setPreventionRules((prev) => [payload.rule, ...prev]);
-            }
-            if (payload.ragDoc) {
-              setRagDocs((prev) => [payload.ragDoc, ...prev]);
-            }
-          } else if (eventName === 'complete') {
-            const finishedRun = payload as AgentRun;
-            setCurrentRun(finishedRun);
-            setRuns((prev) => [finishedRun, ...prev.filter((r) => r.id !== finishedRun.id)]);
-            setSelectedReportRunId(finishedRun.id);
-          } else if (eventName === 'error') {
-            setErrorMessage(payload.message || 'Multi-agent execution encountered an error.');
-          }
-        }
-      }
+      await runSingleStoryInternal(storyKeyToRun, pauseAfterPlan);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Pipeline connection failed.');
     } finally {
@@ -251,29 +343,103 @@ export default function App() {
     }
   };
 
+  const handleRunSprintQueue = async () => {
+    if (queuedStoryKeys.length === 0) return;
+    setActiveTab('orchestrator');
+    setIsRunning(true);
+    try {
+      for (let i = 0; i < queuedStoryKeys.length; i++) {
+        const key = queuedStoryKeys[i];
+        setQueueProgress({ current: i + 1, total: queuedStoryKeys.length, storyKey: key });
+        await runSingleStoryInternal(key, false);
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Sprint queue execution failed.');
+    } finally {
+      setQueueProgress(null);
+      setIsRunning(false);
+      setActiveAgent(null);
+      setActiveStepLabel('');
+    }
+  };
+
+  const handleResumeFromPlan = async (checkpointId: string, editedPlan: TestPlan) => {
+    setIsRunning(true);
+    setErrorMessage(null);
+    setActiveAgent('generator');
+    setActiveStepLabel('Resuming from approved QA plan into Generator & POM Merge...');
+    try {
+      const response = await fetch('/api/pipeline/resume', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ checkpointId, editedPlan }),
+      });
+      await consumeSseStream(response);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to resume from plan.');
+    } finally {
+      setIsRunning(false);
+      setActiveAgent(null);
+      setActiveStepLabel('');
+    }
+  };
+
+  const handleUpdateRepoSettings = async (settings: {
+    language?: TargetLanguage;
+    activeEnvProfile?: SfEnvProfile;
+  }) => {
+    if (settings.language) setLanguage(settings.language);
+    if (settings.activeEnvProfile) setEnvProfile(settings.activeEnvProfile);
+    const res = await fetch('/api/repo/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setUniversalRepo(data.universalRepo);
+      setUniversalFiles(data.universalFiles);
+      setUniversalLintAudit(data.universalLintAudit);
+    }
+  };
+
+  const handleRemoveStoryFromRepo = async (storyKey: string) => {
+    const res = await fetch(`/api/repo/stories/${encodeURIComponent(storyKey)}`, {
+      method: 'DELETE',
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setUniversalRepo(data.universalRepo);
+      setUniversalFiles(data.universalFiles);
+      setUniversalLintAudit(data.universalLintAudit);
+      if (data.stories) setStories(data.stories);
+    }
+  };
+
   const handleExportZip = async () => {
-    const files = currentRun?.generatedFiles ?? [];
-    if (!files.length) return;
+    if (!universalFiles.length) return;
     const zip = new JSZip();
-    for (const file of files) {
+    for (const file of universalFiles) {
       zip.file(file.path, file.content);
     }
     const blob = await zip.generateAsync({ type: 'blob' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `forcegrid-salesforce-playwright-${(currentRun?.storyKey || 'framework').toLowerCase()}.zip`;
+    a.download = `forcegrid-universal-salesforce-playwright-${universalRepo.activeEnvProfile}.zip`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
   };
 
+  const automatedStoryKeys = Object.keys(universalRepo.automatedStories);
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#0B1120] flex items-center justify-center gap-3 text-sm text-[#94A3B8]">
         <Loader2 className="w-4 h-4 animate-spin text-[#38BDF8]" />
-        <span>Loading ForceGrid Workbench...</span>
+        <span>Loading ForceGrid Universal Workbench...</span>
       </div>
     );
   }
@@ -285,12 +451,15 @@ export default function App() {
         onSelectTab={setActiveTab}
         counts={{
           stories: stories.length,
+          automatedStories: automatedStoryKeys.length,
           rules: preventionRules.length,
           ragDocs: ragDocs.length,
-          files: currentRun?.generatedFiles.length ?? 0,
+          files: universalFiles.length,
           runs: runs.length,
         }}
+        envProfile={envProfile}
         jiraLiveConfigured={jiraLiveConfigured}
+        langfuseConfigured={langfuseConfigured}
         activeModel={activeModel}
       />
 
@@ -299,9 +468,12 @@ export default function App() {
           activeTab={activeTab}
           selectedStoryKey={selectedStoryKey}
           targetRelease={targetRelease}
+          envProfile={envProfile}
           language={language}
+          automatedCount={automatedStoryKeys.length}
+          totalStoriesCount={stories.length}
           isRunning={isRunning}
-          canExportZip={(currentRun?.generatedFiles.length ?? 0) > 0}
+          canExportZip={universalFiles.length > 0}
           onRunPipeline={() => handleRunPipeline()}
           onExportZip={handleExportZip}
         />
@@ -310,22 +482,28 @@ export default function App() {
           {activeTab === 'orchestrator' && (
             <OrchestratorView
               stories={stories}
+              automatedStoryKeys={automatedStoryKeys}
               selectedStoryKey={selectedStoryKey}
               onSelectStoryKey={(key) => {
                 setSelectedStoryKey(key);
                 const found = stories.find((s) => s.key === key);
                 if (found) setTargetRelease(found.targetRelease);
               }}
+              queuedStoryKeys={queuedStoryKeys}
+              onToggleQueuedStory={handleToggleQueuedStory}
+              queueProgress={queueProgress}
               targetRelease={targetRelease}
               onChangeTargetRelease={setTargetRelease}
-              sfEnv={sfEnv}
-              onChangeSfEnv={setSfEnv}
+              envProfile={envProfile}
+              onChangeEnvProfile={(env) => handleUpdateRepoSettings({ activeEnvProfile: env })}
               language={language}
-              onChangeLanguage={setLanguage}
+              onChangeLanguage={(lang) => handleUpdateRepoSettings({ language: lang })}
               personas={personas}
               onTogglePersona={handleTogglePersona}
               useReranker={useReranker}
               onToggleReranker={() => setUseReranker((v) => !v)}
+              pauseAfterPlan={pauseAfterPlan}
+              onTogglePauseAfterPlan={() => setPauseAfterPlan((v) => !v)}
               failureDrill={failureDrill}
               onChangeFailureDrill={setFailureDrill}
               isRunning={isRunning}
@@ -334,8 +512,22 @@ export default function App() {
               currentRun={currentRun}
               errorMessage={errorMessage}
               onRunPipeline={() => handleRunPipeline()}
+              onRunSprintQueue={handleRunSprintQueue}
+              onResumeFromPlan={handleResumeFromPlan}
               onOpenFramework={() => setActiveTab('framework')}
               onOpenReports={() => setActiveTab('reports')}
+            />
+          )}
+
+          {activeTab === 'framework' && (
+            <FrameworkIdeView
+              universalRepo={universalRepo}
+              files={universalFiles}
+              lintAudit={universalLintAudit}
+              onExportZip={handleExportZip}
+              onRunPipeline={() => handleRunPipeline()}
+              onUpdateRepoSettings={handleUpdateRepoSettings}
+              onRemoveStory={handleRemoveStoryFromRepo}
             />
           )}
 
@@ -363,14 +555,16 @@ export default function App() {
               ragDocs={ragDocs}
               preventionRules={preventionRules}
               embeddingModel={embeddingModel}
-              onRuleToggled={(updated) =>
+              onRuleToggled={(updated) => {
                 setPreventionRules((prev) =>
                   prev.map((r) => (r.id === updated.id ? updated : r))
-                )
-              }
+                );
+                void loadBootstrap();
+              }}
               onRuleLearned={(rule, doc) => {
                 setPreventionRules((prev) => [rule, ...prev]);
                 setRagDocs((prev) => [doc, ...prev]);
+                void loadBootstrap();
               }}
               onDocAdded={(doc) => setRagDocs((prev) => [doc, ...prev])}
               onDocDeleted={(id) =>
@@ -379,20 +573,11 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'framework' && (
-            <FrameworkIdeView
-              files={currentRun?.generatedFiles ?? []}
-              lintAudit={currentRun?.lintAudit}
-              storyKey={selectedStoryKey}
-              onExportZip={handleExportZip}
-              onRunPipeline={() => handleRunPipeline()}
-            />
-          )}
-
           {activeTab === 'reports' && (
             <ReportsView
               runs={runs}
               selectedRunId={selectedReportRunId}
+              langfuseConfigured={langfuseConfigured}
               onSelectRunId={setSelectedReportRunId}
               onRunPipeline={() => handleRunPipeline()}
             />

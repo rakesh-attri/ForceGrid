@@ -1,5 +1,7 @@
 export type TargetLanguage = 'ts' | 'js';
 
+export type SfEnvProfile = 'dev' | 'qa' | 'uat';
+
 export type SalesforceEnv = 'sandbox' | 'production';
 
 export type SalesforcePersona =
@@ -7,6 +9,13 @@ export type SalesforcePersona =
   | 'Sales Rep'
   | 'Support Agent'
   | 'Read-Only User';
+
+export type PlaywrightTag =
+  | '@smoke'
+  | '@regression'
+  | '@rbac'
+  | '@preventive'
+  | '@validation';
 
 export type RagCategory =
   | 'schemas_lwc'
@@ -26,7 +35,9 @@ export type AgentRole =
   | 'orchestrator'
   | 'planner'
   | 'generator'
+  | 'triage'
   | 'healer'
+  | 'reviewer'
   | 'learner';
 
 export type FailureDrillMode =
@@ -55,6 +66,7 @@ export interface AriaLocatorMapping {
   name: string;
   lwcTag: string;
   playwrightLocator: string;
+  boundingBox?: string;
   note: string;
 }
 
@@ -111,6 +123,18 @@ export interface PreventionRule {
   embedding?: number[];
 }
 
+export interface LocatorCacheEntry {
+  id: string;
+  salesforceObject: string;
+  pageObjectClass: string;
+  elementName: string;
+  resilientLocator: string;
+  boundingBoxHint?: string;
+  verifiedInRelease: string;
+  hitCount: number;
+  updatedAt: string;
+}
+
 export interface AgentStepLog {
   id: string;
   timestamp: string;
@@ -119,6 +143,16 @@ export interface AgentStepLog {
   detail: string;
   status: 'running' | 'completed' | 'warning' | 'failed';
   durationMs?: number;
+}
+
+export interface AgentTraceSpan {
+  traceId: string;
+  spanId: string;
+  agent: AgentRole;
+  status: 'ok' | 'blocked' | 'rejected' | 'skipped' | 'error';
+  startedAt: string;
+  durationMs: number;
+  metadata: Record<string, string | number | boolean>;
 }
 
 export interface McpToolTrace {
@@ -136,6 +170,7 @@ export interface TestCase {
   title: string;
   type: 'positive' | 'negative' | 'validation_rule' | 'rbac_persona' | 'preventive_guard';
   persona: SalesforcePersona;
+  tags: string[];
   acceptanceCriterionRef: string;
   preventionRuleId?: string;
   steps: string[];
@@ -157,10 +192,13 @@ export interface TestPlan {
 
 export interface GeneratedFile {
   path: string;
-  category: 'spec' | 'pom' | 'auth' | 'api' | 'skill' | 'config' | 'ci' | 'agent';
+  scope: 'core' | 'sprint_artifact';
+  category: 'spec' | 'pom' | 'fixture' | 'auth' | 'api' | 'skill' | 'config' | 'ci' | 'agent';
   language: 'typescript' | 'javascript' | 'json' | 'yaml' | 'markdown' | 'env';
   content: string;
   description: string;
+  storyKeys?: string[];
+  tags?: string[];
 }
 
 export interface LintIssue {
@@ -178,7 +216,18 @@ export interface LintAudit {
   score: number;
   checkedFiles: number;
   roleLocatorCount: number;
+  pomCompliancePassed: boolean;
   issues: LintIssue[];
+}
+
+export interface TriageVerdict {
+  classification: 'PRODUCT_DEFECT' | 'LOCATOR_DRIFT' | 'TIMING_FLAKE' | 'CLEAN_PASS';
+  confidence: number;
+  allowHealing: boolean;
+  failingTarget: 'application' | 'page_object' | 'test_timing' | 'none';
+  rationale: string;
+  evidence: string;
+  durationMs: number;
 }
 
 export interface HealingAttempt {
@@ -193,7 +242,28 @@ export interface HealingAttempt {
   healedSnippet: string;
   targetFile: string;
   mcpSnapshotEvidence: string;
+  visualLayoutContext?: string;
   ragMemoryUsed: string[];
+  durationMs: number;
+}
+
+export interface ReviewerFinding {
+  severity: 'blocker' | 'warning';
+  file: string;
+  rule: string;
+  message: string;
+}
+
+export interface ReviewerVerdict {
+  decision: 'APPROVED' | 'REJECTED';
+  nonDestructiveCheck: boolean;
+  pomEncapsulationCheck: boolean;
+  scopeSafetyCheck: boolean;
+  syntaxCheck: boolean;
+  assertionsPreserved: boolean;
+  findings: ReviewerFinding[];
+  summary: string;
+  revisionApplied?: boolean;
   durationMs: number;
 }
 
@@ -221,6 +291,7 @@ export interface ExecutionReport {
   runId: string;
   storyKey: string;
   targetRelease: string;
+  envProfile: SfEnvProfile;
   executedAt: string;
   totalTests: number;
   passedCount: number;
@@ -232,28 +303,88 @@ export interface ExecutionReport {
   jiraBugDraft?: JiraBugDraft;
 }
 
+export interface SharedPageObjectRecord {
+  className: string;
+  salesforceObject: string;
+  objectFolder: string;
+  code: string;
+  contributingStories: string[];
+  updatedAt: string;
+}
+
+export interface AutomatedStoryRecord {
+  storyKey: string;
+  summary: string;
+  salesforceObject: string;
+  objectFolder: string;
+  targetRelease: string;
+  envProfile: SfEnvProfile;
+  tags: string[];
+  status: 'passed' | 'healed_pass' | 'defect_detected';
+  testPlan: TestPlan;
+  planMarkdown: string;
+  specPath: string;
+  specCode: string;
+  pageObjectClass: string;
+  updatedAt: string;
+}
+
+export interface UniversalRepoState {
+  language: TargetLanguage;
+  activeEnvProfile: SfEnvProfile;
+  personas: SalesforcePersona[];
+  sharedPageObjects: Record<string, SharedPageObjectRecord>;
+  automatedStories: Record<string, AutomatedStoryRecord>;
+  locatorCache: LocatorCacheEntry[];
+}
+
+export interface PendingPlanCheckpoint {
+  checkpointId: string;
+  traceId: string;
+  storyKey: string;
+  targetRelease: string;
+  envProfile: SfEnvProfile;
+  language: TargetLanguage;
+  personas: SalesforcePersona[];
+  useReranker: boolean;
+  failureDrill: FailureDrillMode;
+  snapshotId: string;
+  testPlan: TestPlan;
+  ragCitations: HybridSearchResult[];
+  recalledPreventionRules: Omit<PreventionRule, 'embedding'>[];
+  mcpTrace: McpToolTrace[];
+  orchestratorLog: AgentStepLog[];
+  traceSpans: AgentTraceSpan[];
+  createdAt: string;
+}
+
 export interface AgentRun {
   id: string;
+  traceId: string;
   storyKey: string;
   storySummary: string;
   targetRelease: string;
-  sfEnv: SalesforceEnv;
+  envProfile: SfEnvProfile;
   language: TargetLanguage;
   personas: SalesforcePersona[];
   useReranker: boolean;
   failureDrill: FailureDrillMode;
   modelUsed: string;
-  status: 'running' | 'passed' | 'healed_pass' | 'defect_detected' | 'error';
+  status: 'running' | 'awaiting_plan_review' | 'passed' | 'healed_pass' | 'defect_detected' | 'error';
+  checkpointId?: string;
   startedAt: string;
   completedAt?: string;
   orchestratorLog: AgentStepLog[];
+  traceSpans: AgentTraceSpan[];
   recalledPreventionRules: Omit<PreventionRule, 'embedding'>[];
   ragCitations: HybridSearchResult[];
   mcpTrace: McpToolTrace[];
   testPlan?: TestPlan;
   generatedFiles: GeneratedFile[];
   lintAudit?: LintAudit;
+  triageVerdict?: TriageVerdict;
   healingAttempts: HealingAttempt[];
+  reviewerVerdict?: ReviewerVerdict;
   learnedRules: Omit<PreventionRule, 'embedding'>[];
   report?: ExecutionReport;
 }
@@ -261,12 +392,13 @@ export interface AgentRun {
 export interface RunRequestPayload {
   storyKey: string;
   targetRelease: string;
-  sfEnv: SalesforceEnv;
+  envProfile: SfEnvProfile;
   language: TargetLanguage;
   personas: SalesforcePersona[];
   useReranker: boolean;
   maxHealRetries: number;
   failureDrill: FailureDrillMode;
+  pauseAfterPlan: boolean;
 }
 
 export interface WorkspaceBootstrapState {
@@ -275,7 +407,11 @@ export interface WorkspaceBootstrapState {
   ragDocs: Omit<RagDocument, 'embedding'>[];
   preventionRules: Omit<PreventionRule, 'embedding'>[];
   runs: AgentRun[];
+  universalRepo: UniversalRepoState;
+  universalFiles: GeneratedFile[];
+  universalLintAudit: LintAudit;
   jiraLiveConfigured: boolean;
+  langfuseConfigured: boolean;
   activeModel: string;
   embeddingModel: string;
 }
