@@ -22,6 +22,7 @@ const TAB_TITLES: Record<WorkspaceTab, string> = {
   mcp: 'Jira & MCP Explorer',
   rag: 'Self-Learning & RAG',
   reports: 'Execution Reports & Trace Spans',
+  walkthrough: 'Walkthrough & Setup',
 };
 
 export function TopBar({
@@ -37,7 +38,8 @@ export function TopBar({
   onRunPipeline,
   onExportZip,
 }: TopBarProps) {
-  const showExportPrimary = activeTab === 'framework' && canExportZip;
+  const showExportPrimary =
+    (activeTab === 'framework' || activeTab === 'walkthrough') && canExportZip;
 
   return (
     <header className="h-14 shrink-0 bg-[#0B1120] border-b border-[#1E293B] px-6 flex items-center justify-between gap-8">

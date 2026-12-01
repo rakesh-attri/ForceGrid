@@ -19,12 +19,15 @@ import {
   WorkspaceBootstrapState,
 } from './types/forcegrid';
 import { FrameworkIdeView } from './components/FrameworkIdeView';
+import { GuidedTourDock } from './components/GuidedTourDock';
 import { JiraMcpView } from './components/JiraMcpView';
 import { OrchestratorView } from './components/OrchestratorView';
 import { ReportsView } from './components/ReportsView';
 import { SelfLearningRagView } from './components/SelfLearningRagView';
 import { Sidebar, WorkspaceTab } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
+import { PlaybackSpeed, WalkthroughView } from './components/WalkthroughView';
+import { WALKTHROUGH_CHAPTERS } from './data/walkthroughData';
 
 const EMPTY_REPO: UniversalRepoState = {
   language: 'ts',
@@ -86,6 +89,13 @@ export default function App() {
   const [selectedReportRunId, setSelectedReportRunId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // Interactive playable walkthrough & live guided tour state
+  const [tourChapterIndex, setTourChapterIndex] = useState(0);
+  const [tourIsPlaying, setTourIsPlaying] = useState(false);
+  const [isTourDockActive, setIsTourDockActive] = useState(false);
+  const [tourSpeed, setTourSpeed] = useState<PlaybackSpeed>(1);
+  const [tourElapsedMs, setTourElapsedMs] = useState(0);
+
   const loadBootstrap = useCallback(async () => {
     try {
       const res = await fetch('/api/state');
@@ -124,6 +134,78 @@ export default function App() {
   useEffect(() => {
     loadBootstrap();
   }, [loadBootstrap]);
+
+  // Deterministic playback timer for the playable walkthrough & live guided dock
+  useEffect(() => {
+    if (!tourIsPlaying) return;
+    const currentChapter =
+      WALKTHROUGH_CHAPTERS[tourChapterIndex] ?? WALKTHROUGH_CHAPTERS[0];
+    const chapterDurationMs = currentChapter.durationSec * 1000;
+
+    if (tourElapsedMs >= chapterDurationMs) {
+      if (tourChapterIndex < WALKTHROUGH_CHAPTERS.length - 1) {
+        const nextIdx = tourChapterIndex + 1;
+        setTourChapterIndex(nextIdx);
+        setTourElapsedMs(0);
+        if (isTourDockActive) {
+          setActiveTab(WALKTHROUGH_CHAPTERS[nextIdx].targetTab);
+        }
+      } else {
+        setTourIsPlaying(false);
+      }
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setTourElapsedMs((prev) => Math.min(chapterDurationMs, prev + 100 * tourSpeed));
+    }, 100);
+
+    return () => window.clearTimeout(timer);
+  }, [tourIsPlaying, tourChapterIndex, tourElapsedMs, tourSpeed, isTourDockActive]);
+
+  const handleSelectTourChapter = (index: number) => {
+    const bounded = Math.max(0, Math.min(WALKTHROUGH_CHAPTERS.length - 1, index));
+    setTourChapterIndex(bounded);
+    setTourElapsedMs(0);
+    if (isTourDockActive) {
+      setActiveTab(WALKTHROUGH_CHAPTERS[bounded].targetTab);
+    }
+  };
+
+  const handleToggleTourPlay = () => {
+    const currentChapter =
+      WALKTHROUGH_CHAPTERS[tourChapterIndex] ?? WALKTHROUGH_CHAPTERS[0];
+    if (
+      !tourIsPlaying &&
+      tourChapterIndex === WALKTHROUGH_CHAPTERS.length - 1 &&
+      tourElapsedMs >= currentChapter.durationSec * 1000
+    ) {
+      setTourChapterIndex(0);
+      setTourElapsedMs(0);
+      if (isTourDockActive) {
+        setActiveTab(WALKTHROUGH_CHAPTERS[0].targetTab);
+      }
+    }
+    setTourIsPlaying((prev) => !prev);
+  };
+
+  const handleReplayTour = () => {
+    setTourChapterIndex(0);
+    setTourElapsedMs(0);
+    setTourIsPlaying(true);
+    if (isTourDockActive) {
+      setActiveTab(WALKTHROUGH_CHAPTERS[0].targetTab);
+    }
+  };
+
+  const handleLaunchLiveGuidedTour = () => {
+    const startIndex = tourChapterIndex === 0 ? 1 : tourChapterIndex;
+    setTourChapterIndex(startIndex);
+    setTourElapsedMs(0);
+    setIsTourDockActive(true);
+    setTourIsPlaying(true);
+    setActiveTab(WALKTHROUGH_CHAPTERS[startIndex].targetTab);
+  };
 
   const handleTogglePersona = (persona: SalesforcePersona) => {
     setPersonas((prev) => {
@@ -478,7 +560,7 @@ export default function App() {
           onExportZip={handleExportZip}
         />
 
-        <main className="flex-1 overflow-y-auto bg-[#0B1120]">
+        <main className={`flex-1 overflow-y-auto bg-[#0B1120] ${isTourDockActive ? 'pb-24' : ''}`}>
           {activeTab === 'orchestrator' && (
             <OrchestratorView
               stories={stories}
@@ -582,8 +664,53 @@ export default function App() {
               onRunPipeline={() => handleRunPipeline()}
             />
           )}
+
+          {activeTab === 'walkthrough' && (
+            <WalkthroughView
+              activeEnvProfile={envProfile}
+              automatedStoriesCount={automatedStoryKeys.length}
+              totalFilesCount={universalFiles.length}
+              jiraLiveConfigured={jiraLiveConfigured}
+              langfuseConfigured={langfuseConfigured}
+              chapterIndex={tourChapterIndex}
+              isPlaying={tourIsPlaying}
+              isTourDockActive={isTourDockActive}
+              playbackSpeed={tourSpeed}
+              chapterElapsedMs={tourElapsedMs}
+              onSelectChapter={handleSelectTourChapter}
+              onTogglePlay={handleToggleTourPlay}
+              onPrevChapter={() => handleSelectTourChapter(tourChapterIndex - 1)}
+              onNextChapter={() => handleSelectTourChapter(tourChapterIndex + 1)}
+              onReplay={handleReplayTour}
+              onChangeSpeed={setTourSpeed}
+              onLaunchLiveGuidedTour={handleLaunchLiveGuidedTour}
+              onNavigateTab={setActiveTab}
+              onExportZip={handleExportZip}
+            />
+          )}
         </main>
       </div>
+
+      {isTourDockActive && (
+        <GuidedTourDock
+          chapterIndex={tourChapterIndex}
+          isPlaying={tourIsPlaying}
+          playbackSpeed={tourSpeed}
+          chapterElapsedMs={tourElapsedMs}
+          onTogglePlay={handleToggleTourPlay}
+          onPrevChapter={() => handleSelectTourChapter(tourChapterIndex - 1)}
+          onNextChapter={() => handleSelectTourChapter(tourChapterIndex + 1)}
+          onChangeSpeed={setTourSpeed}
+          onOpenFullWalkthrough={() => {
+            setIsTourDockActive(false);
+            setActiveTab('walkthrough');
+          }}
+          onClose={() => {
+            setIsTourDockActive(false);
+            setTourIsPlaying(false);
+          }}
+        />
+      )}
     </div>
   );
 }

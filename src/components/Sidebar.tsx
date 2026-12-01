@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  Compass,
   FileBarChart2,
   FolderGit2,
   GitBranch,
@@ -12,7 +13,8 @@ export type WorkspaceTab =
   | 'mcp'
   | 'rag'
   | 'framework'
-  | 'reports';
+  | 'reports'
+  | 'walkthrough';
 
 interface SidebarProps {
   activeTab: WorkspaceTab;
@@ -41,6 +43,7 @@ const NAV_ITEMS: Array<{
   { id: 'mcp', label: 'Jira & MCP Explorer', icon: TerminalSquare },
   { id: 'rag', label: 'Self-Learning & RAG', icon: BookOpen },
   { id: 'reports', label: 'Reports & Traces', icon: FileBarChart2 },
+  { id: 'walkthrough', label: 'Walkthrough & Setup', icon: Compass },
 ];
 
 export function Sidebar({
@@ -64,6 +67,8 @@ export function Sidebar({
         return `${counts.rules + counts.ragDocs}`;
       case 'reports':
         return `${counts.runs}`;
+      case 'walkthrough':
+        return '';
     }
   };
 
